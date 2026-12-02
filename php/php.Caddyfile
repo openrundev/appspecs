@@ -1,0 +1,19 @@
+# FrankenPHP config for the OpenRun php spec. PORT is set by OpenRun,
+# DOCUMENT_ROOT by php_cmd.sh.
+{
+	admin off
+	auto_https off
+	frankenphp
+}
+
+:{$PORT:8080} {
+	root * {$DOCUMENT_ROOT:/app/public}
+	encode zstd gzip
+
+	# Never serve dot files, the dependencies or the build and spec files,
+	# for apps which use the source root as the document root
+	@private path /.* */.* /vendor/* /composer.json /composer.lock /Containerfile /Dockerfile /app.star /params.star /php_cmd.sh /php.Caddyfile /openrun_prepend.php /config_gen.lock
+	respond @private 404
+
+	php_server
+}

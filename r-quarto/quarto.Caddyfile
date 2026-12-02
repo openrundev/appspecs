@@ -1,0 +1,15 @@
+# Serves the rendered Quarto output. PORT is set by OpenRun. The app path is
+# stripped by OpenRun, Quarto output uses relative links.
+{
+	admin off
+	auto_https off
+}
+
+:{$PORT:8080} {
+	root * /srv
+	encode zstd gzip
+
+	try_files {path} {path}.html {path}/index.html
+	# Without an index page, the rendered documents are listed
+	file_server browse
+}

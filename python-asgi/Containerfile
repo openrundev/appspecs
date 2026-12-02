@@ -17,6 +17,14 @@ ENV UV_NO_DEV=1
 # copied from the build image into the final image; see `standalone.Dockerfile`
 # for an example.
 ENV UV_PYTHON_DOWNLOADS=0
+# Always use the interpreter of the image, also when the source has a
+# .python-version file which asks for another version
+ENV UV_PYTHON=/usr/local/bin/python3
+
+# A C compiler for dependencies which have no wheel for the platform
+RUN apt-get update -y \
+    && apt-get install -y --no-install-recommends gcc g++ \
+    && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
 
@@ -75,4 +83,5 @@ USER nonroot
 WORKDIR /app
 
 # Run the application with uvicorn
-CMD uvicorn --root-path "$CL_APP_PATH" --host 0.0.0.0 --port 5000 --workers $WORKERS $APP_MODULE
+# The scheme and client address are taken from the X-Forwarded headers set by the OpenRun proxy
+CMD ["sh", "-c", "exec uvicorn --root-path \"$CL_APP_PATH\" --proxy-headers --forwarded-allow-ips \"*\" --host 0.0.0.0 --port 5000 --workers $WORKERS $APP_MODULE"]

@@ -9,4 +9,5 @@ fi
 
 exec /opt/poetry/bin/poetry run streamlit $run_args \
   --server.address=0.0.0.0 \
+  --server.port="${PORT:-8501}" \
   --server.baseUrlPath="${CL_APP_PATH:-/}"

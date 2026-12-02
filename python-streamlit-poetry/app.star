@@ -7,6 +7,7 @@ app = ace.app(param.app_name,
               ],
               container=container.config(container.AUTO, port=param.port, health="/_stcore/health",
                                          dev_settings={
+                                             "target": "builder",
                                              "command": param.dev_command,
                                              "dir": "/app",
                                              "reload": param.dev_reload,

@@ -1,0 +1,99 @@
+# syntax=docker/dockerfile:1.7
+
+# The Ruby version has to satisfy the version in the Gemfile/.ruby-version of
+# the app: --carg RUBY_VERSION=3.3.6
+ARG RUBY_VERSION=3.4
+
+##########################################################
+# STEP 1: Runtime base, the libraries the gems link to   #
+##########################################################
+
+FROM ruby:${RUBY_VERSION}-slim AS base
+WORKDIR /app
+
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \
+    rm -f /etc/apt/apt.conf.d/docker-clean \
+ && apt-get update && apt-get install -y --no-install-recommends \
+        curl libjemalloc2 libvips libpq5 libsqlite3-0 libyaml-0-2 default-mysql-client tzdata
+
+ENV BUNDLE_PATH=/usr/local/bundle
+
+#######################################################
+# STEP 2: Build tools, to compile gems and assets     #
+#######################################################
+
+FROM base AS toolchain
+
+# node and yarn are for apps which bundle JavaScript (jsbundling, vite, webpacker)
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \
+    apt-get update && apt-get install -y --no-install-recommends \
+        build-essential git pkg-config libpq-dev libsqlite3-dev libyaml-dev default-libmysqlclient-dev nodejs npm \
+ && npm install -g yarn
+
+################################################################
+# STEP 3: Dev mode stage, has the gems of all the groups       #
+################################################################
+
+# Dev mode runs in this stage (dev_settings target), with the app source
+# bind mounted
+FROM toolchain AS dev
+ENV RAILS_ENV=development
+COPY Gemfile Gemfile.lock* .ruby-version* /app/
+RUN --mount=type=cache,target=/root/.bundle/cache \
+    bundle install
+CMD ["bash", "/app/rails_cmd.sh"]
+
+##################################################################
+# STEP 4: Install the production gems, precompile the assets     #
+##################################################################
+
+FROM toolchain AS build
+ENV RAILS_ENV=production BUNDLE_WITHOUT=development:test BUNDLE_DEPLOYMENT=1
+
+# Copy the dependency manifests first so the install layer is reused until
+# they change. The wildcards make Gemfile.lock/.ruby-version optional.
+COPY Gemfile Gemfile.lock* .ruby-version* /app/
+RUN --mount=type=cache,target=/root/.bundle/cache \
+    if [ ! -f Gemfile.lock ]; then unset BUNDLE_DEPLOYMENT; fi; \
+    bundle install \
+ && rm -rf "${BUNDLE_PATH}"/ruby/*/cache "${BUNDLE_PATH}"/ruby/*/bundler/gems/*/.git
+
+COPY . /app
+
+# The app path ("" for a domain level app). The assets are compiled with it:
+# the urls which the asset helpers put into stylesheets are fixed at that
+# point, and have to include the app path
+ARG BASE_PATH=""
+
+# Precompile bootsnap and the assets. The assets do not need the real secret key
+RUN (bundle exec bootsnap precompile app/ lib/ 2>/dev/null || true) \
+ && if bundle exec rails -T 2>/dev/null | grep -q "assets:precompile"; then \
+        SECRET_KEY_BASE_DUMMY=1 RAILS_RELATIVE_URL_ROOT="${BASE_PATH}" bundle exec rails assets:precompile; \
+    fi \
+ && rm -rf node_modules tmp/cache
+
+##############################
+# STEP 5: Create final image #
+##############################
+
+FROM base
+
+ENV RAILS_ENV=production BUNDLE_WITHOUT=development:test BUNDLE_DEPLOYMENT=1
+ENV RAILS_LOG_TO_STDOUT=1 RAILS_SERVE_STATIC_FILES=1
+
+# Setup a non-root user
+RUN groupadd --system --gid 999 nonroot \
+ && useradd --system --gid 999 --uid 999 --create-home nonroot
+
+COPY --from=build /usr/local/bundle /usr/local/bundle
+COPY --from=build --chown=nonroot:nonroot /app /app
+RUN chown nonroot:nonroot /app
+
+USER nonroot
+
+EXPOSE 3000
+
+# PORT env is set by OpenRun to the configured app port
+CMD ["bash", "/app/rails_cmd.sh"]

@@ -1,0 +1,19 @@
+# VCS metadata
+.git
+.gitignore
+.gitattributes
+
+# Local editor/OS files
+.DS_Store
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# Dependencies are installed in the image
+vendor/
+node_modules/
+
+.env
+.env.*
+!.env.example

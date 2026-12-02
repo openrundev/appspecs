@@ -1,0 +1,12 @@
+# FrankenPHP config for the OpenRun php-laravel spec. PORT is set by OpenRun.
+{
+	admin off
+	auto_https off
+	frankenphp
+}
+
+:{$PORT:8080} {
+	root * /app/public
+	encode zstd gzip
+	php_server
+}

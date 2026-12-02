@@ -1,0 +1,88 @@
+# syntax=docker/dockerfile:1.7
+
+ARG PYTHON_VERSION=3.14
+ARG BUILDER_IMAGE=ghcr.io/astral-sh/uv:python${PYTHON_VERSION}-bookworm-slim
+ARG RUN_IMAGE=python:${PYTHON_VERSION}-slim-bookworm
+
+#############################################################
+# STEP 1: Install the dependencies into /app/.venv with uv  #
+#############################################################
+
+# Dev mode runs in this stage (dev_settings target), with the app source
+# bind mounted
+FROM ${BUILDER_IMAGE} AS builder
+ENV UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy
+
+# Omit development dependencies
+ENV UV_NO_DEV=1
+
+# Use the system interpreter, which is the same in the builder and the final
+# image, also when the source has a .python-version file. The Python version
+# is selected with the PYTHON_VERSION build arg
+ENV UV_PYTHON_DOWNLOADS=0 UV_PYTHON=/usr/local/bin/python3
+
+WORKDIR /app
+
+# Copy the dependency manifests first so the install layer is reused until
+# they change. The wildcards make uv.lock/requirements.txt optional.
+COPY pyproject.toml* uv.lock* requirements.txt* /app/
+
+RUN --mount=type=cache,target=/root/.cache/uv \
+    set -eux; \
+    if [ -f uv.lock ]; then \
+        [ -f pyproject.toml ] || (echo "uv.lock found but pyproject.toml is missing" >&2; exit 1); \
+        uv sync --locked --no-install-project; \
+    elif [ -f requirements.txt ]; then \
+        uv venv /app/.venv; \
+        uv pip install --python /app/.venv/bin/python --requirement requirements.txt; \
+    else \
+        echo "Neither uv.lock nor requirements.txt found in build context" >&2; \
+        exit 1; \
+    fi
+
+COPY . /app
+RUN --mount=type=cache,target=/root/.cache/uv \
+    set -eux; \
+    if [ -f uv.lock ]; then \
+        uv sync --locked; \
+    fi ; \
+    if [ ! -f uv.lock ] && [ -f pyproject.toml ]; then \
+        uv pip install --python /app/.venv/bin/python . ; \
+    fi
+
+# mcp-proxy bridges a stdio MCP server to Streamable HTTP. It is installed as
+# a uv tool, in its own environment, so it does not affect the versions of
+# the packages the app uses
+ENV UV_TOOL_DIR=/opt/uv-tools UV_TOOL_BIN_DIR=/opt/uv-tools/bin
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv tool install mcp-proxy
+
+##############################################
+# STEP 2: Create final image, without uv     #
+##############################################
+
+# The image has to match the builder, the path to the Python executable must
+# be the same
+FROM ${RUN_IMAGE}
+
+# Setup a non-root user
+RUN groupadd --system --gid 999 nonroot \
+ && useradd --system --gid 999 --uid 999 --create-home nonroot
+
+COPY --from=builder /opt/uv-tools /opt/uv-tools
+
+# Copy the application from the builder
+COPY --from=builder --chown=nonroot:nonroot /app /app
+
+# Place executables in the environment at the front of the path
+ENV PATH="/app/.venv/bin:/opt/uv-tools/bin:$PATH"
+
+# Use the non-root user to run our application
+USER nonroot
+
+WORKDIR /app
+
+EXPOSE 8000
+
+# PORT env is set by OpenRun to the configured app port
+CMD ["bash", "/app/mcp_cmd.sh"]

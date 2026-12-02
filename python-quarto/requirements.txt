@@ -1,0 +1,6 @@
+jupyter-core
+nbformat
+nbclient
+ipykernel
+pyyaml
+matplotlib

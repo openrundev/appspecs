@@ -3,9 +3,9 @@ load("container.in", "container")
 
 app = ace.app(param.app_name,
               routes=[
-                  ace.proxy("/", proxy.config(container.URL, preserve_host=param.preserve_host))
+                  ace.proxy("/", proxy.config(container.URL, preserve_host=param.preserve_host, strip_app=param.strip_app))
               ],
-              container=container.config(container.AUTO, port=param.port,
+              container=container.config(container.AUTO, port=param.port, health=param.health,
                                          cargs={"JAVA_VERSION": param.java_version},
                                          dev_settings={
                                              "target": "deps",

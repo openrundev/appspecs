@@ -1,0 +1,23 @@
+# VCS metadata
+.git
+.gitignore
+.gitattributes
+
+# Local editor/OS files
+.DS_Store
+.idea/
+.vscode/
+.Rproj.user/
+*.swp
+*.swo
+
+# The renv library and the Quarto output are created in the image
+renv/library/
+_site/
+_book/
+_freeze/
+.quarto/
+
+.env
+.env.*
+.Renviron

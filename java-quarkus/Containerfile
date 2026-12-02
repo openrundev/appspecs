@@ -1,0 +1,56 @@
+# syntax=docker/dockerfile:1.7
+
+ARG JAVA_VERSION=21
+
+###############################
+# STEP 1: The build toolchain #
+###############################
+
+# Dev mode runs quarkus dev in this stage (dev_settings target), with the app
+# source bind mounted and the Maven/Gradle caches in volumes
+FROM maven:3-eclipse-temurin-${JAVA_VERSION} AS toolchain
+ENV GRADLE_USER_HOME=/root/.gradle
+WORKDIR /app
+
+##########################
+# STEP 2: Build the app  #
+##########################
+
+FROM toolchain AS build
+
+# The app path is built in as the Quarkus http root path, which is a build
+# time setting. It is empty for a domain level app
+ARG BASE_PATH=""
+
+COPY . .
+
+# The Maven repository and the Gradle home are build cache mounts, they are
+# reused across builds
+RUN --mount=type=cache,target=/root/.m2 \
+    --mount=type=cache,target=/root/.gradle \
+    BASE_PATH="${BASE_PATH}" sh quarkus_build.sh build
+
+##############################
+# STEP 3: Create final image #
+##############################
+
+FROM eclipse-temurin:${JAVA_VERSION}-jre
+
+# Setup a non-root user
+RUN groupadd --system --gid 999 nonroot \
+ && useradd --system --gid 999 --uid 999 --create-home nonroot
+
+WORKDIR /app
+
+# The fast-jar layout: quarkus-run.jar with the lib/, app/ and quarkus/ directories
+COPY --from=build --chown=nonroot:nonroot /out/quarkus-app /app
+
+ENV QUARKUS_HTTP_HOST=0.0.0.0
+
+USER nonroot
+
+EXPOSE 8080
+
+# PORT env is set by OpenRun to the configured app port. JAVA_OPTS sets the
+# JVM options
+CMD ["sh", "-c", "exec java ${JAVA_OPTS:--XX:MaxRAMPercentage=75} -Dquarkus.http.port=${PORT:-8080} -jar /app/quarkus-run.jar"]

@@ -1,0 +1,81 @@
+# syntax=docker/dockerfile:1.7
+
+ARG NODE_VERSION=24
+
+###########################################################
+# STEP 1: Install all dependencies and build the app      #
+###########################################################
+
+# Dev mode runs in this stage (dev_settings target), with the app source
+# bind mounted
+FROM node:${NODE_VERSION}-bookworm-slim AS builder
+WORKDIR /app
+
+ENV NODE_ENV=development
+ENV COREPACK_ENABLE_DOWNLOAD_PROMPT=0
+# Keep the yarn and pnpm package caches under /root/.cache, which is a build
+# cache mount (npm uses /root/.npm)
+ENV YARN_CACHE_FOLDER=/root/.cache/yarn
+ENV npm_config_store_dir=/root/.cache/pnpm-store
+
+# corepack provides yarn and pnpm; it is not bundled from Node 25
+RUN corepack enable || (npm install -g corepack && corepack enable)
+
+# supergateway bridges a stdio MCP server to Streamable HTTP. It is installed
+# in this stage also, dev mode runs here
+ARG SUPERGATEWAY_VERSION=3
+RUN --mount=type=cache,target=/root/.npm \
+    npm install -g --no-audit --no-fund "supergateway@${SUPERGATEWAY_VERSION}"
+
+# Copy the dependency manifests first so the install layer is reused until
+# they change. The wildcards make the lockfiles optional.
+COPY package.json node_pm.sh package-lock.json* npm-shrinkwrap.json* yarn.lock* pnpm-lock.yaml* pnpm-workspace.yaml* .npmrc* .yarnrc* ./
+RUN --mount=type=cache,target=/root/.npm \
+    --mount=type=cache,target=/root/.cache \
+    sh node_pm.sh install
+
+COPY . .
+RUN --mount=type=cache,target=/root/.npm \
+    --mount=type=cache,target=/root/.cache \
+    sh node_pm.sh build
+
+##########################################
+# STEP 2: Remove the dev dependencies    #
+##########################################
+
+# A separate stage, so the builder stage (the dev mode environment) keeps
+# the dev dependencies
+FROM builder AS pruned
+RUN --mount=type=cache,target=/root/.npm \
+    --mount=type=cache,target=/root/.cache \
+    sh node_pm.sh prune
+
+##############################
+# STEP 3: Create final image #
+##############################
+
+FROM node:${NODE_VERSION}-bookworm-slim
+WORKDIR /app
+
+ENV NODE_ENV=production
+ENV HOST=0.0.0.0
+ENV COREPACK_ENABLE_DOWNLOAD_PROMPT=0
+
+# The app is started with npm or node. The corepack shims make yarn and pnpm
+# available also, for a start script which calls them
+RUN corepack enable || true
+
+# supergateway bridges a stdio MCP server to Streamable HTTP
+ARG SUPERGATEWAY_VERSION=3
+RUN --mount=type=cache,target=/root/.npm \
+    npm install -g --no-audit --no-fund "supergateway@${SUPERGATEWAY_VERSION}"
+
+COPY --from=pruned --chown=node:node /app /app
+
+# Run as the non-root user which the node image provides
+USER node
+
+EXPOSE 8000
+
+# PORT env is set by OpenRun to the configured app port
+CMD ["sh", "mcp_cmd.sh"]

@@ -1,0 +1,21 @@
+# VCS metadata
+.git
+.gitignore
+.gitattributes
+
+# Local editor/OS files
+.DS_Store
+.idea/
+.vscode/
+.vs/
+*.swp
+*.swo
+*.user
+
+# Build output is created in the image
+**/bin/
+**/obj/
+**/node_modules/
+
+.env
+.env.*

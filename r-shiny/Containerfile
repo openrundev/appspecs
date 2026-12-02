@@ -44,4 +44,4 @@ USER nonroot
 WORKDIR /app
 
 # Run the application
-CMD ["bash", "-x", "/app/shiny_run_cmd.sh"]
+CMD ["bash", "/app/shiny_run_cmd.sh"]

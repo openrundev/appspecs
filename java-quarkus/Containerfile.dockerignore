@@ -1,0 +1,24 @@
+# Named after the Containerfile so that it is used in place of the
+# .dockerignore which Quarkus projects have (that one excludes the source)
+
+# VCS metadata
+.git
+.gitignore
+.gitattributes
+
+# Local editor/OS files
+.DS_Store
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# Build output is created in the image
+build/
+target/
+.gradle/
+bin/
+out/
+
+.env
+.env.*

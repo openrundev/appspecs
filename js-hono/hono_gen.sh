@@ -9,8 +9,18 @@ if node -e "process.exit(require('./package.json').scripts?.start ? 0 : 1)"; the
     exit 0
 fi
 
-npm install --save @hono/node-server
-npm install --save-dev esbuild
+# The packages for the generated entry, added with the package manager of the app
+if [ -f pnpm-lock.yaml ]; then
+    pnpm add @hono/node-server && pnpm add -D esbuild
+elif [ -f yarn.lock ]; then
+    # Same linker as node_pm.sh. Without it Yarn 2+ removes node_modules and
+    # goes back to Plug'n'Play, which plain node cannot load
+    export YARN_NODE_LINKER=node-modules
+    yarn add @hono/node-server && yarn add -D esbuild
+else
+    npm install --save @hono/node-server
+    npm install --save-dev esbuild
+fi
 
 entry=src/index.tsx
 if [ ! -f "$entry" ] && [ -f src/index.ts ]; then entry=src/index.ts; fi

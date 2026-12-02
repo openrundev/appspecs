@@ -1,0 +1,99 @@
+# syntax=docker/dockerfile:1.7
+
+ARG PYTHON_VERSION=3.14
+ARG BUILDER_IMAGE=ghcr.io/astral-sh/uv:python${PYTHON_VERSION}-bookworm-slim
+ARG QUARTO_VERSION=1.11.9
+ARG CADDY_VERSION=2
+
+#############################################################
+# STEP 1: Quarto, and the Python dependencies in /app/.venv #
+#############################################################
+
+# Dev mode runs quarto preview in this stage (dev_settings target), with the
+# app source bind mounted
+FROM ${BUILDER_IMAGE} AS builder
+
+# Quarto is installed from the release package, for amd64 or arm64
+ARG QUARTO_VERSION
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \
+    rm -f /etc/apt/apt.conf.d/docker-clean \
+ && apt-get update && apt-get install -y --no-install-recommends curl ca-certificates \
+ && curl -fsSL --retry 3 -o /tmp/quarto.deb "https://github.com/quarto-dev/quarto-cli/releases/download/v${QUARTO_VERSION}/quarto-${QUARTO_VERSION}-linux-$(dpkg --print-architecture).deb" \
+ && apt-get install -y --no-install-recommends /tmp/quarto.deb \
+ && rm /tmp/quarto.deb
+
+ENV UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy
+ENV UV_NO_DEV=1
+# Use the system interpreter, also when the source has a .python-version
+# file. The Python version is selected with the PYTHON_VERSION build arg
+ENV UV_PYTHON_DOWNLOADS=0 UV_PYTHON=/usr/local/bin/python3
+
+WORKDIR /app
+
+# Copy the dependency manifests first so the install layer is reused until
+# they change. The wildcards make uv.lock/requirements.txt optional.
+COPY pyproject.toml* uv.lock* requirements.txt* /app/
+
+# The Jupyter packages are what Quarto needs to run the Python code cells
+RUN --mount=type=cache,target=/root/.cache/uv \
+    set -eux; \
+    if [ -f uv.lock ]; then \
+        [ -f pyproject.toml ] || (echo "uv.lock found but pyproject.toml is missing" >&2; exit 1); \
+        uv sync --locked --no-install-project; \
+    elif [ -f requirements.txt ]; then \
+        uv venv /app/.venv; \
+        uv pip install --python /app/.venv/bin/python --requirement requirements.txt; \
+    else \
+        echo "Neither uv.lock nor requirements.txt found in build context" >&2; \
+        exit 1; \
+    fi; \
+    uv pip install --python /app/.venv/bin/python jupyter-core nbformat nbclient ipykernel pyyaml
+
+# Quarto uses the Python of the environment
+ENV PATH="/app/.venv/bin:$PATH" QUARTO_PYTHON=/app/.venv/bin/python
+
+#####################################
+# STEP 2: Render the documents      #
+#####################################
+
+FROM builder AS render
+
+# The document or directory to render, default is the whole project
+ARG TARGET=""
+
+COPY . /app
+
+# Install the project itself, so the documents can import its package.
+# --inexact keeps the Jupyter packages which are not in the lockfile
+RUN --mount=type=cache,target=/root/.cache/uv \
+    set -eux; \
+    if [ -f uv.lock ]; then \
+        uv sync --locked --inexact; \
+    elif [ -f pyproject.toml ] && grep -q '^\[project\]' pyproject.toml; then \
+        uv pip install --python /app/.venv/bin/python . ; \
+    fi
+
+RUN TARGET="${TARGET}" sh quarto_render.sh
+
+###########################################################
+# STEP 3: Final image, serves the rendered files with Caddy #
+###########################################################
+
+FROM caddy:${CADDY_VERSION}-alpine
+
+# Caddy state is not needed, keep it in a location the non-root user can write
+ENV XDG_CONFIG_HOME=/tmp/caddy/config XDG_DATA_HOME=/tmp/caddy/data
+
+COPY quarto.Caddyfile /etc/caddy/Caddyfile
+COPY --from=render /site /srv
+
+# Setup a non-root user, which can read the config and the site files
+RUN adduser -D -H -u 1001 app \
+ && chmod -R a+rX /etc/caddy /srv
+
+USER app
+
+EXPOSE 8080
+
+CMD ["caddy", "run", "--config", "/etc/caddy/Caddyfile", "--adapter", "caddyfile"]

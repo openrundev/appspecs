@@ -1,0 +1,24 @@
+# VCS metadata
+.git
+.gitignore
+.gitattributes
+
+# Local editor/OS files
+.DS_Store
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# Dependencies and build output are created in the image
+node_modules/
+.next/
+.nuxt/
+.output/
+.svelte-kit/
+coverage/
+npm-debug.log*
+yarn-error.log*
+
+.env
+.env.*

@@ -1,0 +1,26 @@
+# VCS metadata
+.git
+.gitignore
+.gitattributes
+
+# Local editor/OS files
+.DS_Store
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# Local state, dependencies and build output are created in the image
+.bundle/
+vendor/bundle/
+node_modules/
+log/*
+tmp/*
+storage/*
+public/assets/
+public/packs/
+
+.env
+.env.*
+config/master.key
+config/credentials/*.key

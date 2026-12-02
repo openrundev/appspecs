@@ -1,0 +1,21 @@
+# VCS metadata
+.git
+.gitignore
+.gitattributes
+
+# Local editor/OS files
+.DS_Store
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# Build output is created in the image
+build/
+target/
+.gradle/
+bin/
+out/
+
+.env
+.env.*

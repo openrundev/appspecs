@@ -1,0 +1,106 @@
+# syntax=docker/dockerfile:1.7
+
+ARG PHP_VERSION=8.4
+ARG NODE_VERSION=24
+
+########################################################
+# STEP 1: FrankenPHP with the PHP extensions and config #
+########################################################
+
+FROM node:${NODE_VERSION}-bookworm-slim AS node
+
+FROM dunglas/frankenphp:php${PHP_VERSION} AS base
+
+# The PHP extensions to install, space separated. Add the driver for the
+# database which the app uses, for example
+#   --carg PHP_EXTENSIONS="pdo_pgsql intl zip opcache pcntl"
+ARG PHP_EXTENSIONS="pdo_mysql pdo_pgsql intl zip opcache pcntl bcmath"
+RUN if [ -n "${PHP_EXTENSIONS}" ]; then install-php-extensions ${PHP_EXTENSIONS}; fi
+
+# Use the production php.ini. The prepend file makes PHP see the scheme and
+# the path of the original request
+RUN cp "$PHP_INI_DIR/php.ini-production" "$PHP_INI_DIR/php.ini" \
+ && echo "auto_prepend_file=/etc/openrun/openrun_prepend.php" > "$PHP_INI_DIR/conf.d/zz-openrun.ini"
+COPY openrun_prepend.php /etc/openrun/openrun_prepend.php
+COPY laravel.Caddyfile /etc/openrun/Caddyfile
+
+WORKDIR /app
+
+###########################################################
+# STEP 2: Install the composer dependencies, add the app  #
+###########################################################
+
+# Dev mode runs in this stage (dev_settings target), with the app source
+# bind mounted
+FROM base AS builder
+
+COPY --from=composer:2 /usr/bin/composer /usr/bin/composer
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \
+    rm -f /etc/apt/apt.conf.d/docker-clean \
+ && apt-get update && apt-get install -y --no-install-recommends git unzip
+
+ENV COMPOSER_ALLOW_SUPERUSER=1 COMPOSER_CACHE_DIR=/root/.cache/composer
+
+# Node.js, to build the frontend assets: in the assets stage for the image,
+# and in this stage for dev mode
+COPY --from=node /usr/local/bin/node /usr/local/bin/node
+COPY --from=node /usr/local/lib/node_modules /usr/local/lib/node_modules
+RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
+ && ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx \
+ && (ln -s ../lib/node_modules/corepack/dist/corepack.js /usr/local/bin/corepack && corepack enable || true)
+ENV COREPACK_ENABLE_DOWNLOAD_PROMPT=0
+ENV YARN_CACHE_FOLDER=/root/.cache/yarn
+ENV npm_config_store_dir=/root/.cache/pnpm-store
+
+# Copy the dependency manifests first so the install layer is reused until
+# they change. The wildcard makes composer.lock optional.
+COPY composer.json composer.lock* /app/
+RUN --mount=type=cache,target=/root/.cache/composer \
+    composer install --no-dev --no-scripts --no-autoloader --prefer-dist --no-interaction --no-progress
+
+COPY . /app
+RUN --mount=type=cache,target=/root/.cache/composer \
+    composer install --no-dev --optimize-autoloader --prefer-dist --no-interaction --no-progress
+
+###########################################################
+# STEP 3: Build the frontend assets, if the app has them  #
+###########################################################
+
+# A separate stage, so that node_modules is not copied into the final image
+FROM builder AS assets
+
+RUN --mount=type=cache,target=/root/.npm \
+    --mount=type=cache,target=/root/.cache \
+    set -eu; \
+    if [ -f package.json ]; then \
+        sh node_pm.sh install; \
+        sh node_pm.sh build; \
+    fi; \
+    mkdir -p public/build
+
+##############################
+# STEP 4: Create final image #
+##############################
+
+FROM base
+
+# Setup a non-root user. The server binds to a high port, so the file
+# capability on the binary is not needed
+RUN groupadd --system --gid 999 nonroot \
+ && useradd --system --gid 999 --uid 999 --create-home nonroot \
+ && setcap -r /usr/local/bin/frankenphp \
+ && chown -R nonroot:nonroot /app /data/caddy /config/caddy \
+ && chmod -R a+rX /etc/openrun
+
+COPY --from=builder --chown=nonroot:nonroot /app /app
+COPY --from=assets --chown=nonroot:nonroot /app/public/build /app/public/build
+
+ENV APP_ENV=production APP_DEBUG=false LOG_CHANNEL=stderr
+
+USER nonroot
+
+EXPOSE 8080
+
+# PORT env is set by OpenRun to the configured app port
+CMD ["bash", "/app/laravel_cmd.sh"]

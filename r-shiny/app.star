@@ -6,7 +6,7 @@ app = ace.app(param.app_name,
                   ace.proxy("/", proxy.config(container.URL, strip_app=True, preserve_host=True))
               ],
               container=container.config(
-                  container.AUTO, port=param.port,
+                  container.AUTO, port=param.port, health=param.health,
                                          dev_settings={
                                              "target": "builder",
                                              "command": param.dev_command,

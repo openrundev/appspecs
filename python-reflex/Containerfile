@@ -27,9 +27,18 @@ ENV UV_NO_DEV=1
 # copied from the build image into the final image; see `standalone.Dockerfile`
 # for an example.
 ENV UV_PYTHON_DOWNLOADS=0
+# Always use the interpreter of the image, also when the source has a
+# .python-version file which asks for another version
+ENV UV_PYTHON=/usr/local/bin/python3
 
 # Place executables in the environment at the front of the path
 ENV PATH="/app/.venv/bin:$PATH"
+
+# unzip and curl are needed by reflex init to install bun, the C compiler is
+# for dependencies which have no wheel for the platform
+RUN apt-get update -y \
+    && apt-get install -y --no-install-recommends unzip curl gcc g++ \
+    && rm -rf /var/lib/apt/lists/*
 
 RUN mkdir -p /app/.web
 WORKDIR /app
@@ -68,12 +77,24 @@ RUN --mount=type=cache,target=/root/.cache/uv \
     fi
 
 ARG PORT API_URL
-# Download other npm dependencies and compile frontend
-RUN REFLEX_API_URL=${API_URL:-http://localhost:$PORT} reflex export --loglevel debug --frontend-only --no-zip && mv .web/build/client/* /srv/ && rm -rf .web
+# The app path ("" for a domain level app). The frontend is built with it as
+# the frontend path, so that the asset urls of an app on a path include it
+ARG FRONTEND_PATH=""
+# Download other npm dependencies and compile frontend. The app path is stripped
+# by the OpenRun proxy, so the files are served from the root of /srv
+RUN REFLEX_API_URL=${API_URL:-http://localhost:$PORT} REFLEX_FRONTEND_PATH="${FRONTEND_PATH}" reflex export --loglevel debug --frontend-only --no-zip \
+    && mv .web/build/client/* /srv/ \
+    && if [ -n "${FRONTEND_PATH}" ] && [ -d "/srv${FRONTEND_PATH}" ]; then cp -a "/srv${FRONTEND_PATH}/." /srv/; fi \
+    && rm -rf .web
 
 
 # Final image with only necessary files
 FROM ${RUN_IMAGE}
+
+# Setup a non-root user, caddy, redis and the reflex backend run as it. It is
+# created before the packages are installed, redis adds a user of its own
+RUN groupadd --system --gid 999 nonroot \
+ && useradd --system --gid 999 --uid 999 --create-home nonroot
 
 # Install Caddy and redis server inside image
 RUN apt-get update -y && apt-get install -y caddy redis-server && rm -rf /var/lib/apt/lists/*
@@ -82,13 +103,17 @@ ARG PORT API_URL
 ENV PATH="/app/.venv/bin:$PATH" PORT=$PORT REFLEX_API_URL=${API_URL:-http://localhost:$PORT} REFLEX_REDIS_URL=redis://localhost PYTHONUNBUFFERED=1
 
 WORKDIR /app
-COPY --from=builder /app /app
-COPY --from=builder /srv /srv
+# The backend writes to .web in the app directory at startup
+RUN chown nonroot:nonroot /app
+COPY --from=builder --chown=nonroot:nonroot /app /app
+COPY --from=builder --chown=nonroot:nonroot /srv /srv
+
+USER nonroot
 
 # Needed until Reflex properly passes SIGTERM on backend.
 STOPSIGNAL SIGKILL
 
-EXPOSE $PORT
+EXPOSE 8080
 
 # Apply migrations before starting the backend.
 CMD [ -d alembic ] && reflex db migrate; \

@@ -1,0 +1,29 @@
+# syntax=docker/dockerfile:1.7
+
+ARG JAVA_VERSION=21
+
+# A single stage: the jar is already built. Dev mode uses the same stage
+# (dev_settings target), with the app source bind mounted
+FROM eclipse-temurin:${JAVA_VERSION}-jre AS run
+
+# Setup a non-root user
+RUN groupadd --system --gid 999 nonroot \
+ && useradd --system --gid 999 --uid 999 --create-home nonroot
+
+WORKDIR /app
+
+COPY --chown=nonroot:nonroot . /app
+
+# The jar can be downloaded during the build, from an artifact repository
+# for example, instead of being in the source: --carg JAR_URL=https://...
+ARG JAR_URL=""
+RUN if [ -n "${JAR_URL}" ]; then \
+        curl -fsSL --retry 3 -o /app/app.jar "${JAR_URL}" && chown nonroot:nonroot /app/app.jar; \
+    fi
+
+USER nonroot
+
+EXPOSE 8080
+
+# PORT env is set by OpenRun to the configured app port
+CMD ["sh", "/app/java_cmd.sh"]

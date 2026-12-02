@@ -1,0 +1,76 @@
+# syntax=docker/dockerfile:1.7
+
+ARG PHP_VERSION=8.4
+
+########################################################
+# STEP 1: FrankenPHP with the PHP extensions and config #
+########################################################
+
+FROM dunglas/frankenphp:php${PHP_VERSION} AS base
+
+# Extra PHP extensions to install, space separated. For example
+#   --carg PHP_EXTENSIONS="pdo_mysql pdo_pgsql gd intl"
+ARG PHP_EXTENSIONS=""
+RUN if [ -n "${PHP_EXTENSIONS}" ]; then install-php-extensions ${PHP_EXTENSIONS}; fi
+
+# Use the production php.ini. The prepend file makes PHP see the scheme of
+# the original request, which OpenRun passes in the X-Forwarded-Proto header
+RUN cp "$PHP_INI_DIR/php.ini-production" "$PHP_INI_DIR/php.ini" \
+ && echo "auto_prepend_file=/etc/openrun/openrun_prepend.php" > "$PHP_INI_DIR/conf.d/zz-openrun.ini"
+COPY openrun_prepend.php /etc/openrun/openrun_prepend.php
+COPY php.Caddyfile /etc/openrun/Caddyfile
+
+WORKDIR /app
+
+###########################################################
+# STEP 2: Install the composer dependencies, add the app  #
+###########################################################
+
+# Dev mode runs in this stage (dev_settings target), with the app source
+# bind mounted
+FROM base AS builder
+
+COPY --from=composer:2 /usr/bin/composer /usr/bin/composer
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \
+    rm -f /etc/apt/apt.conf.d/docker-clean \
+ && apt-get update && apt-get install -y --no-install-recommends git unzip
+
+ENV COMPOSER_ALLOW_SUPERUSER=1 COMPOSER_CACHE_DIR=/root/.cache/composer
+
+# Copy the dependency manifests first so the install layer is reused until
+# they change. The wildcards make composer.json/composer.lock optional.
+COPY php_cmd.sh composer.json* composer.lock* /app/
+RUN --mount=type=cache,target=/root/.cache/composer \
+    if [ -f composer.json ]; then \
+        composer install --no-dev --no-scripts --no-autoloader --prefer-dist --no-interaction --no-progress; \
+    fi
+
+COPY . /app
+RUN --mount=type=cache,target=/root/.cache/composer \
+    if [ -f composer.json ]; then \
+        composer install --no-dev --optimize-autoloader --prefer-dist --no-interaction --no-progress; \
+    fi
+
+##############################
+# STEP 3: Create final image #
+##############################
+
+FROM base
+
+# Setup a non-root user. The server binds to a high port, so the file
+# capability on the binary is not needed
+RUN groupadd --system --gid 999 nonroot \
+ && useradd --system --gid 999 --uid 999 --create-home nonroot \
+ && setcap -r /usr/local/bin/frankenphp \
+ && chown -R nonroot:nonroot /app /data/caddy /config/caddy \
+ && chmod -R a+rX /etc/openrun
+
+COPY --from=builder --chown=nonroot:nonroot /app /app
+
+USER nonroot
+
+EXPOSE 8080
+
+# PORT env is set by OpenRun to the configured app port
+CMD ["bash", "/app/php_cmd.sh"]

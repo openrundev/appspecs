@@ -1,0 +1,75 @@
+# syntax=docker/dockerfile:1.7
+
+# r2u provides CRAN packages as Ubuntu binaries (amd64 and arm64), so
+# install.packages() pulls prebuilt packages with their system libraries
+# through apt instead of compiling from source.
+ARG BASE_IMAGE=rocker/r2u:24.04
+ARG QUARTO_VERSION=1.11.9
+ARG CADDY_VERSION=2
+
+#####################################################
+# STEP 1: Quarto, knitr and the pinned R packages   #
+#####################################################
+
+# Dev mode runs quarto preview in this stage (dev_settings target), with the
+# app source bind mounted
+FROM ${BASE_IMAGE} AS builder
+
+# Quarto is installed from the release package, for amd64 or arm64
+ARG QUARTO_VERSION
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \
+    rm -f /etc/apt/apt.conf.d/docker-clean \
+ && apt-get update && apt-get install -y --no-install-recommends curl ca-certificates \
+ && curl -fsSL --retry 3 -o /tmp/quarto.deb "https://github.com/quarto-dev/quarto-cli/releases/download/v${QUARTO_VERSION}/quarto-${QUARTO_VERSION}-linux-$(dpkg --print-architecture).deb" \
+ && apt-get install -y --no-install-recommends /tmp/quarto.deb \
+ && rm /tmp/quarto.deb
+
+RUN install.r knitr rmarkdown renv
+
+# The packages are installed in the system library; do not let a project
+# .Rprofile switch to an renv project library
+ENV RENV_CONFIG_AUTOLOADER_ENABLED=FALSE
+
+WORKDIR /app
+
+# With an renv.lock, restore the pinned packages first to maximize cache
+# reuse. The wildcard makes the lockfile optional.
+COPY quarto_install_deps.R renv.lock* /app/
+RUN Rscript quarto_install_deps.R lockfile
+
+#####################################
+# STEP 2: Render the documents      #
+#####################################
+
+FROM builder AS render
+
+# The document or directory to render, default is the whole project
+ARG TARGET=""
+
+# Without an renv.lock, install the packages which the documents use
+COPY . /app
+RUN Rscript quarto_install_deps.R \
+ && TARGET="${TARGET}" sh quarto_render.sh
+
+###########################################################
+# STEP 3: Final image, serves the rendered files with Caddy #
+###########################################################
+
+FROM caddy:${CADDY_VERSION}-alpine
+
+# Caddy state is not needed, keep it in a location the non-root user can write
+ENV XDG_CONFIG_HOME=/tmp/caddy/config XDG_DATA_HOME=/tmp/caddy/data
+
+COPY quarto.Caddyfile /etc/caddy/Caddyfile
+COPY --from=render /site /srv
+
+# Setup a non-root user, which can read the config and the site files
+RUN adduser -D -H -u 1001 app \
+ && chmod -R a+rX /etc/caddy /srv
+
+USER app
+
+EXPOSE 8080
+
+CMD ["caddy", "run", "--config", "/etc/caddy/Caddyfile", "--adapter", "caddyfile"]

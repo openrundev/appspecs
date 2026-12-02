@@ -9,7 +9,7 @@ param("secrets", description="The secrets which are allowed to be passed to the 
 
 param("dev_command",
       description="The command used to start the app in dev mode, run with the app source mounted",
-      default="/opt/poetry/bin/poetry install --no-interaction; exec /opt/poetry/bin/poetry run bash -x /streamlit_cmd.sh")
+      default="/opt/poetry/bin/poetry install --no-interaction --no-root; exec /opt/poetry/bin/poetry run bash /streamlit_cmd.sh")
 
 param("dev_reload",
       description="What a source change does in dev mode: none (Streamlit's file watcher reruns the app on its own, the default), restart (restart container) or recreate",

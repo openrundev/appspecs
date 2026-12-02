@@ -1,0 +1,64 @@
+# syntax=docker/dockerfile:1.7
+
+ARG NODE_VERSION=24
+ARG CADDY_VERSION=2
+
+#######################################################
+# STEP 1: Install the dependencies and build the app  #
+#######################################################
+
+# Dev mode runs the Vite dev server in this stage (dev_settings target), with
+# the app source bind mounted
+FROM node:${NODE_VERSION}-bookworm-slim AS builder
+WORKDIR /app
+
+ENV NODE_ENV=development
+ENV COREPACK_ENABLE_DOWNLOAD_PROMPT=0
+# Keep the yarn and pnpm package caches under /root/.cache, which is a build
+# cache mount (npm uses /root/.npm)
+ENV YARN_CACHE_FOLDER=/root/.cache/yarn
+ENV npm_config_store_dir=/root/.cache/pnpm-store
+
+# corepack provides yarn and pnpm; it is not bundled from Node 25
+RUN corepack enable || (npm install -g corepack && corepack enable)
+
+# Copy the dependency manifests first so the install layer is reused until
+# they change. The wildcards make the lockfiles optional.
+COPY package.json node_pm.sh package-lock.json* npm-shrinkwrap.json* yarn.lock* pnpm-lock.yaml* pnpm-workspace.yaml* .npmrc* .yarnrc* ./
+RUN --mount=type=cache,target=/root/.npm \
+    --mount=type=cache,target=/root/.cache \
+    sh node_pm.sh install
+
+COPY . .
+
+# The app path is the Vite public base path, so asset and router urls work
+# when the app is installed on a path. It is empty for a domain level app.
+ARG BASE_PATH=""
+# The directory, relative to the source root, which the build writes to
+ARG OUTPUT_DIR=dist
+RUN --mount=type=cache,target=/root/.npm \
+    --mount=type=cache,target=/root/.cache \
+    NODE_ENV=production sh node_pm.sh build --base="${BASE_PATH}/" \
+ && mkdir -p /site && cp -a "${OUTPUT_DIR}/." /site/
+
+##########################################################
+# STEP 2: Final image, serves the built files with Caddy #
+##########################################################
+
+FROM caddy:${CADDY_VERSION}-alpine
+
+# Caddy state is not needed, keep it in a location the non-root user can write
+ENV XDG_CONFIG_HOME=/tmp/caddy/config XDG_DATA_HOME=/tmp/caddy/data
+
+COPY vite.Caddyfile /etc/caddy/Caddyfile
+COPY --from=builder /site /srv
+
+# Setup a non-root user, which can read the config and the site files
+RUN adduser -D -H -u 1001 app \
+ && chmod -R a+rX /etc/caddy /srv
+
+USER app
+
+EXPOSE 8080
+
+CMD ["caddy", "run", "--config", "/etc/caddy/Caddyfile", "--adapter", "caddyfile"]

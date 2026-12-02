@@ -1,31 +1,37 @@
 # syntax=docker/dockerfile:1.7
 
-FROM node:22-alpine AS builder
+# The Node.js version, pass as a build arg to change it (--carg NODE_VERSION=24)
+ARG NODE_VERSION=22
+
+FROM node:${NODE_VERSION}-alpine AS builder
 WORKDIR /app
 
 ENV NODE_ENV=development
+ENV COREPACK_ENABLE_DOWNLOAD_PROMPT=0
+ENV YARN_CACHE_FOLDER=/root/.cache/yarn
+ENV npm_config_store_dir=/root/.cache/pnpm-store
+RUN corepack enable || (npm install -g corepack && corepack enable)
 
-COPY package*.json ./
+# Install the dependencies first, so that a source change does not install
+# them again. node_pm.sh picks npm, yarn or pnpm from the lockfile
+COPY package.json node_pm.sh package-lock.json* npm-shrinkwrap.json* yarn.lock* pnpm-lock.yaml* pnpm-workspace.yaml* .npmrc* .yarnrc* ./
 RUN --mount=type=cache,target=/root/.npm \
-    if [ -f package-lock.json ]; then \
-        npm ci; \
-    else \
-        npm install; \
-    fi
+    --mount=type=cache,target=/root/.cache \
+    sh node_pm.sh install
 
 COPY . .
 RUN --mount=type=cache,target=/root/.npm \
-    if node -e "process.exit(require('./package.json').scripts?.build ? 0 : 1)"; then \
-        npm run build; \
-    fi; \
-    sh hono_gen.sh
+    --mount=type=cache,target=/root/.cache \
+    sh node_pm.sh build && sh hono_gen.sh
 
 # Prune dev dependencies in a separate stage so that the builder stage (used
 # as the dev mode environment) keeps them available
 FROM builder AS pruned
-RUN npm prune --omit=dev
+RUN --mount=type=cache,target=/root/.npm \
+    --mount=type=cache,target=/root/.cache \
+    sh node_pm.sh prune
 
-FROM node:22-alpine AS runner
+FROM node:${NODE_VERSION}-alpine AS runner
 WORKDIR /app
 
 ENV NODE_ENV=production

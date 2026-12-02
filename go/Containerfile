@@ -3,7 +3,7 @@
 ############################
 
 # Use an official Go image as the build environment
-ARG GO_VERSION=1.23.3
+ARG GO_VERSION=1.27
 ARG APP_NAME=app
 
 FROM golang:${GO_VERSION} AS builder
@@ -17,6 +17,9 @@ ARG MAIN_PACKAGE=.
 
 # Set environment variables for Go build
 ENV CGO_ENABLED=0
+# The Go image disables toolchain downloads (GOTOOLCHAIN=local). auto lets an
+# app whose go.mod asks for a newer Go version than the image still build
+ENV GOTOOLCHAIN=auto
 ENV GOOS=${GOOS}
 ENV GOARCH=${GOARCH}
 
@@ -25,20 +28,23 @@ WORKDIR /app
 
 # Copy go.mod and go.sum files to download dependencies
 COPY go.mod go.sum ./
-RUN go mod download
+RUN --mount=type=cache,target=/go/pkg/mod \
+    go mod download
 
 # Copy the source code into the container
 COPY . .
 
 # Build the Go application
-RUN go build -ldflags="-s -w" -o ${APP_NAME} ${BUILD_FLAGS} ${MAIN_PACKAGE}
+RUN --mount=type=cache,target=/go/pkg/mod \
+    --mount=type=cache,target=/root/.cache/go-build \
+    go build -ldflags="-s -w" -o ${APP_NAME} ${BUILD_FLAGS} ${MAIN_PACKAGE}
 
 ############################
 # STEP 2: Create final image #
 ############################
 
 # Use a minimal Docker image for the runtime
-FROM alpine:latest
+FROM alpine:3.23
 
 # Re-declare build arguments
 ARG APP_NAME
@@ -62,5 +68,7 @@ RUN chown -R appuser:appgroup /app
 USER appuser
 
 # Run the binary
-ENTRYPOINT /app/${APP_NAME} ${APP_ARGS}
+# exec makes the app the main process of the container, so that it gets the
+# stop signal
+ENTRYPOINT ["sh", "-c", "exec /app/${APP_NAME} ${APP_ARGS}"]
 

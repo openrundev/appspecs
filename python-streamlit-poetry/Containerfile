@@ -1,25 +1,63 @@
-# Use an official Python runtime as a parent image
-ARG PYTHON_VERSION=3.12.5-slim
-FROM python:${PYTHON_VERSION}
+# The Python image tag, pass as a build arg to change it (--carg PYTHON_VERSION=3.12-slim)
+ARG PYTHON_VERSION=3.13-slim
 
-# Set environment variables to prevent Python from writing pyc files to disc and buffer output
+#############################################
+# STEP 1: Install the dependencies (poetry) #
+#############################################
+
+# Dev mode runs in this stage (dev_settings target), with the app source
+# bind mounted
+FROM python:${PYTHON_VERSION} AS builder
+
+# The virtualenv is kept outside the poetry cache dir: the cache dir is a
+# build cache mount, it is not part of the image
 ENV PYTHONDONTWRITEBYTECODE=1 \
-    PYTHONUNBUFFERED=1
+    PYTHONUNBUFFERED=1 \
+    POETRY_HOME=/opt/poetry \
+    POETRY_VIRTUALENVS_PATH=/opt/venvs \
+    POETRY_NO_INTERACTION=1
 
-# Create app directory
+# A C compiler for dependencies which have no wheel for the platform
+RUN apt-get update -y \
+    && apt-get install -y --no-install-recommends gcc g++ \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN python3 -m venv $POETRY_HOME && $POETRY_HOME/bin/pip install --no-cache-dir poetry
+
 WORKDIR /app
 
-#RUN apt-get update && apt-get install --no-install-recommends -y gcc g++
-RUN POETRY_HOME=/opt/poetry && python3 -m venv $POETRY_HOME && $POETRY_HOME/bin/pip install poetry
+# Install the dependencies first, so that a source change does not install
+# them again. The project itself is not installed at this point
+COPY pyproject.toml poetry.lock* /app/
+RUN --mount=type=cache,target=/root/.cache/pypoetry \
+    /opt/poetry/bin/poetry install --no-root
+
+# Bundle app source. The project is installed when it is a package, an app
+# which is only scripts (or has package-mode = false) does not need that
+COPY . /app
+RUN --mount=type=cache,target=/root/.cache/pypoetry \
+    /opt/poetry/bin/poetry install \
+    || echo "The project itself was not installed as a package, the app is run from the source directory"
+
+COPY streamlit_cmd.sh /streamlit_cmd.sh
+RUN chmod a+rx /streamlit_cmd.sh
+
+##############################
+# STEP 2: Create final image #
+##############################
+
+FROM builder
+
+# Setup a non-root user. The virtualenv and the source are readable by all
+RUN groupadd --system --gid 999 nonroot \
+ && useradd --system --gid 999 --uid 999 --create-home nonroot \
+ && chmod -R a+rX /app
+
+# poetry is used to run streamlit in the virtualenv, its cache dir has to be writable
+ENV POETRY_CACHE_DIR=/tmp/poetry-cache
+
+USER nonroot
 
 EXPOSE 8501
 
-# Bundle app source
-COPY . /app
-
-RUN /opt/poetry/bin/poetry install
-
-COPY streamlit_cmd.sh /streamlit_cmd.sh
-RUN chmod +x /streamlit_cmd.sh
-
-CMD ["bash", "-x", "/streamlit_cmd.sh"]
+CMD ["bash", "/streamlit_cmd.sh"]

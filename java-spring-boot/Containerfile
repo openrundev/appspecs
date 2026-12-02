@@ -5,14 +5,18 @@ ARG JAVA_VERSION=21
 ######################################
 
 # Dev mode runs in this stage (dev_settings target), with the app source
-# bind mounted, so it needs the toolchain and dependencies but not the jar
+# bind mounted, so it needs the toolchain but not the jar
 FROM maven:3-eclipse-temurin-${JAVA_VERSION} AS deps
 
 WORKDIR /app
 
-# Resolve dependencies first so they are cached as an image layer
+# Resolve the dependencies first, so that a source change does not resolve
+# them again. The local maven repository is a build cache mount, it is reused
+# across builds. A multi module build can not be resolved from the root pom
+# alone, the package step below resolves what is missing
 COPY pom.xml ./
-RUN mvn -q -B dependency:go-offline
+RUN --mount=type=cache,target=/root/.m2 \
+    mvn -q -B dependency:go-offline || echo "dependency:go-offline failed, the dependencies are resolved by the build"
 
 ##############################
 # STEP 2: Build the Java app #
@@ -20,9 +24,16 @@ RUN mvn -q -B dependency:go-offline
 
 FROM deps AS build
 
-# Copy the source and build the application jar
+# Copy the source and build the application jar. The Maven wrapper is used
+# when the source has one
 COPY . .
-RUN mvn -q -B package -DskipTests
+RUN --mount=type=cache,target=/root/.m2 \
+    set -eu; \
+    if [ -f ./mvnw ]; then sh ./mvnw -q -B package -DskipTests; else mvn -q -B package -DskipTests; fi; \
+    jar_file=$(find . -path '*/target/*.jar' ! -name '*-plain.jar' ! -name '*-sources.jar' ! -name '*-javadoc.jar' ! -name '*.original' -exec ls -S {} + | head -n 1); \
+    if [ -z "$jar_file" ]; then echo "No jar found under target/" >&2; exit 1; fi; \
+    echo "Using jar $jar_file"; \
+    mkdir -p /out && cp "$jar_file" /out/app.jar
 
 ##############################
 # STEP 3: Create final image #
@@ -30,9 +41,19 @@ RUN mvn -q -B package -DskipTests
 
 FROM eclipse-temurin:${JAVA_VERSION}-jre
 
+# Setup a non-root user
+RUN groupadd --system --gid 999 nonroot \
+ && useradd --system --gid 999 --uid 999 --create-home nonroot
+
 WORKDIR /app
 
-COPY --from=build /app/target/*.jar /app/app.jar
+COPY --from=build --chown=nonroot:nonroot /out/app.jar /app/app.jar
+COPY --chown=nonroot:nonroot java_cmd.sh /app/java_cmd.sh
 
-# PORT env is set by OpenRun to the configured app port
-CMD ["sh", "-c", "java -jar /app/app.jar --server.port=${PORT}"]
+USER nonroot
+
+EXPOSE 8080
+
+# PORT env is set by OpenRun to the configured app port. java_cmd.sh sets the
+# app path as the context path and enables the forwarded headers
+CMD ["sh", "/app/java_cmd.sh"]

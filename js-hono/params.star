@@ -3,6 +3,8 @@ param("port", type=INT,
 
 param("app_name", description="The name for the app", default="Hono App")
 
+param("health", description="The path used for the health check, it has to return a 200 status", default="/")
+
 param("preserve_host", type=BOOLEAN, description="Whether to preserve the original Host header", default=False)
 
 param("strip_app", type=BOOLEAN,
@@ -13,7 +15,7 @@ param("secrets", description="The secrets which are allowed to be passed to the 
 
 param("dev_command",
       description="The command used to start the app in dev mode, run in the builder stage with the app source mounted",
-      default="""npm install --no-audit --no-fund; if node -e "process.exit(require('./package.json').scripts?.dev ? 0 : 1)"; then exec npm run dev; fi; sh hono_gen.sh; exec sh hono_start.sh""")
+      default="""sh node_pm.sh install; if node -e "process.exit(require('./package.json').scripts?.dev ? 0 : 1)"; then exec npm run dev; fi; sh hono_gen.sh; exec sh hono_start.sh""")
 
 param("dev_reload",
       description="What a source change does in dev mode: restart (restart container), none (framework hot reload handles it, e.g. an npm dev script using tsx watch or node --watch) or recreate",

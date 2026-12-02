@@ -17,6 +17,14 @@ ENV UV_NO_DEV=1
 # copied from the build image into the final image; see `standalone.Dockerfile`
 # for an example.
 ENV UV_PYTHON_DOWNLOADS=0
+# Always use the interpreter of the image, also when the source has a
+# .python-version file which asks for another version
+ENV UV_PYTHON=/usr/local/bin/python3
+
+# A C compiler for dependencies which have no wheel for the platform
+RUN apt-get update -y \
+    && apt-get install -y --no-install-recommends gcc g++ \
+    && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
 
@@ -42,7 +50,8 @@ RUN --mount=type=cache,target=/root/.cache/uv \
     set -eux; \
     if [ -f uv.lock ]; then \
         uv sync --locked; \
-    fi
+    fi; \
+    uv pip install --python /app/.venv/bin/python gunicorn
 
 
 # Then, use a final image without uv
@@ -68,4 +77,5 @@ USER nonroot
 WORKDIR /app
 
 # Run the application
-CMD ["python", "-m", "flask", "run", "--host=0.0.0.0"]
+# gunicorn serves the app, see flask_cmd.sh
+CMD ["bash", "/app/flask_cmd.sh"]

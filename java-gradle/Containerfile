@@ -1,0 +1,53 @@
+# syntax=docker/dockerfile:1.7
+
+ARG JAVA_VERSION=21
+
+###############################
+# STEP 1: The build toolchain #
+###############################
+
+# Dev mode runs in this stage (dev_settings target), with the app source
+# bind mounted and the Gradle home in a volume
+FROM gradle:jdk${JAVA_VERSION} AS toolchain
+ENV GRADLE_USER_HOME=/root/.gradle
+WORKDIR /app
+
+##########################
+# STEP 2: Build the jar  #
+##########################
+
+FROM toolchain AS build
+
+# The Gradle task which builds the runnable jar, and the jar it creates.
+# The defaults work for Spring Boot and other builds with one runnable jar
+ARG GRADLE_TASK=assemble
+ARG JAR_FILE=""
+
+COPY . .
+
+# The Gradle home (wrapper distribution, dependencies, build cache) is a
+# build cache mount, it is reused across builds
+RUN --mount=type=cache,target=/root/.gradle \
+    GRADLE_TASK="${GRADLE_TASK}" JAR_FILE="${JAR_FILE}" sh gradle_build.sh build
+
+##############################
+# STEP 3: Create final image #
+##############################
+
+FROM eclipse-temurin:${JAVA_VERSION}-jre
+
+# Setup a non-root user
+RUN groupadd --system --gid 999 nonroot \
+ && useradd --system --gid 999 --uid 999 --create-home nonroot
+
+WORKDIR /app
+
+COPY --from=build --chown=nonroot:nonroot /out/app.jar /app/app.jar
+COPY --chown=nonroot:nonroot java_cmd.sh /app/java_cmd.sh
+
+USER nonroot
+
+EXPOSE 8080
+
+# PORT env is set by OpenRun to the configured app port
+CMD ["sh", "/app/java_cmd.sh"]

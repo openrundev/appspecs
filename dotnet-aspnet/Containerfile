@@ -1,0 +1,51 @@
+# syntax=docker/dockerfile:1.7
+
+ARG DOTNET_VERSION=10.0
+
+#############################################
+# STEP 1: Restore and publish with the SDK  #
+#############################################
+
+# Dev mode runs dotnet watch in this stage (dev_settings target), with the
+# app source bind mounted
+FROM mcr.microsoft.com/dotnet/sdk:${DOTNET_VERSION} AS builder
+
+ENV DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1
+# The NuGet package folder is a build cache mount, it is reused across builds
+ENV NUGET_PACKAGES=/root/.nuget/packages
+# Lets a project which targets an older .NET version run on this version
+ENV DOTNET_ROLL_FORWARD=LatestMajor
+
+WORKDIR /app
+
+# The path of the project file to publish, when the source has more than one
+ARG PROJECT=""
+
+COPY . .
+RUN --mount=type=cache,target=/root/.nuget/packages \
+    PROJECT="${PROJECT}" sh dotnet_build.sh publish \
+ && cp dotnet_cmd.sh /out/dotnet_cmd.sh \
+ && chmod -R a+rX /out
+
+##############################
+# STEP 2: Create final image #
+##############################
+
+FROM mcr.microsoft.com/dotnet/aspnet:${DOTNET_VERSION}
+
+ENV DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1
+ENV DOTNET_ROLL_FORWARD=LatestMajor
+# Use the X-Forwarded-For and X-Forwarded-Proto headers which OpenRun sets, so
+# that the app sees the original scheme and client address
+ENV ASPNETCORE_FORWARDEDHEADERS_ENABLED=true
+
+WORKDIR /app
+COPY --from=builder /out /app
+
+# Run as the non-root user which the aspnet image provides
+USER $APP_UID
+
+EXPOSE 8080
+
+# PORT env is set by OpenRun to the configured app port
+CMD ["sh", "/app/dotnet_cmd.sh"]
