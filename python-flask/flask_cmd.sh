@@ -13,7 +13,10 @@ if [ "${OPENRUN_DEV:-}" = "1" ]; then
   # Dev mode: one worker, restarted when the source changes
   args+=(--reload --workers 1 --threads "${THREADS:-4}")
 else
-  args+=(--workers "${WORKERS:-2}" --threads "${THREADS:-4}")
+  # One worker by default, with threads: like the flask command, the app is
+  # imported once, so start up code in the module (create tables, load data)
+  # does not run in several processes at the same time
+  args+=(--workers "${WORKERS:-1}" --threads "${THREADS:-4}")
 fi
 
 exec gunicorn "${args[@]}" openrun_flask:application
